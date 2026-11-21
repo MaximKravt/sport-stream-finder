@@ -1,0 +1,203 @@
+// ---------------------------------------------------------------------------
+// Team names: our feeds vs. the aggregators
+// ---------------------------------------------------------------------------
+// Match aggregation speaks English for NHL/football ("Manchester City FC",
+// "Buffalo Sabres") and Russian for KHL ("Сибирь"), while the stream sites
+// publish Russian names only ("Манчестер Сити", "Баффало Сейбрз"). Comparison
+// therefore normalises both sides, transliterates Latin names into Cyrillic and
+// scores token by token, so a wrong match is not picked up just because both
+// games happen to start at the same minute.
+
+// Club noise that carries no identity ("FC", "ХК", the sport itself).
+const STOP_WORDS = new Set([
+  "fc", "fk", "фк", "хк", "ск", "club", "клуб", "team", "команда",
+  "hockey", "хоккей", "football", "футбол", "the", "and", "энд",
+]);
+
+// Digraphs are replaced before single letters, otherwise "ch" would become
+// "кх" ("Manchester" → "манкхестер" instead of "манчестер").
+const DIGRAPHS = [
+  ["shch", "щ"], ["sch", "щ"], ["zh", "ж"], ["kh", "х"], ["ch", "ч"],
+  ["sh", "ш"], ["ts", "ц"], ["ya", "я"], ["yu", "ю"], ["yo", "ё"],
+  ["ye", "е"], ["ja", "я"], ["ju", "ю"], ["je", "е"], ["ph", "ф"],
+  ["th", "т"], ["ck", "к"], ["qu", "ку"], ["ci", "си"], ["ew", "ью"],
+];
+
+const LETTERS = {
+  a: "а", b: "б", c: "к", d: "д", e: "е", f: "ф", g: "г", h: "х",
+  i: "и", j: "дж", k: "к", l: "л", m: "м", n: "н", o: "о", p: "п",
+  q: "к", r: "р", s: "с", t: "т", u: "у", v: "в", w: "в", x: "кс",
+  z: "з",
+};
+
+export const normalize = (value) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/[’'`]/g, "")
+    .replace(/[^0-9a-zа-я]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+
+// Founding years and shirt numbers ("Como 1907", "1. FC Köln") carry no identity.
+export const tokens = (value) =>
+  normalize(value)
+    .split(" ")
+    .filter((token) => token && !STOP_WORDS.has(token) && !/^\d+$/.test(token));
+
+// "City" → "сити", "Fulham" → "фулхам", "Newcastle" → "ньюкасле": the trailing
+// -y turns into -и because Russian spells club names that way (-сити, -дерби).
+const translitWord = (word) => {
+  let out = "";
+  for (let i = 0; i < word.length; ) {
+    const tri = word.slice(i, i + 4);
+    if (tri === "shch") {
+      out += "щ";
+      i += 4;
+      continue;
+    }
+
+    const digraph = DIGRAPHS.find(([latin]) => latin === word.slice(i, i + 2));
+    if (digraph) {
+      out += digraph[1];
+      i += 2;
+      continue;
+    }
+
+    const char = word[i];
+    out += char === "y" && i === word.length - 1 ? "и" : LETTERS[char] ?? char;
+    i += 1;
+  }
+
+  return out;
+};
+
+export const translit = (value) => tokens(value).map(translitWord).join(" ");
+
+const levenshtein = (a, b) => {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + cost);
+    }
+
+    previous = current;
+  }
+
+  return previous[b.length];
+};
+
+// 0..1 similarity of two single words. A full containment scores high because
+// aggregators love short forms ("Сити" for "Манчестер Сити").
+const wordScore = (a, b) => {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length >= 4 && long.includes(short)) {
+    return 0.86 + 0.14 * (short.length / long.length);
+  }
+
+  return 1 - levenshtein(a, b) / Math.max(a.length, b.length);
+};
+
+const stringScore = (a, b) => {
+  if (!a || !b) return 0;
+
+  const left = a.split(" ");
+  const right = b.split(" ");
+  const [short, long] = left.length <= right.length ? [left, right] : [right, left];
+
+  let sum = 0;
+  for (const token of short) {
+    let best = 0;
+    for (const other of long) best = Math.max(best, wordScore(token, other));
+    sum += best;
+  }
+
+  return Math.max(sum / short.length, wordScore(a, b));
+};
+
+// Both sides are compared as-is and transliterated, so Latin↔Cyrillic pairings
+// work in either direction.
+export const nameScore = (a, b) => {
+  const variants = (value) => {
+    const set = new Set([normalize(value)]);
+    const cyrillic = translit(value);
+    if (cyrillic) set.add(cyrillic);
+    return [...set].filter(Boolean);
+  };
+
+  let best = 0;
+  for (const left of variants(a)) {
+    for (const right of variants(b)) {
+      best = Math.max(best, stringScore(left, right));
+    }
+  }
+
+  return best;
+};
+
+// Whole-event score plus the best orientation (aggregators occasionally list a
+// game with home and away swapped compared with the official feed).
+const teamScore = (ourName, theirName, ourCode, theirCode) => {
+  const byName = nameScore(ourName, theirName);
+
+  // A matching club code — the NHL abbreviations sportcast puts in its logo
+  // paths — pins the pairing exactly, even when the spellings differ a lot
+  // ("Colorado Avalanche" vs "Колорадо Эвеланш").
+  if (ourCode && theirCode && String(ourCode).toUpperCase() === String(theirCode).toUpperCase()) {
+    return 1;
+  }
+
+  return byName;
+};
+
+export const pairingScore = (
+  ourHome,
+  ourAway,
+  theirHome,
+  theirAway,
+  ourHomeCode,
+  ourAwayCode,
+  theirHomeCode,
+  theirAwayCode,
+) => {
+  const directHome = teamScore(ourHome, theirHome, ourHomeCode, theirHomeCode);
+  const directAway = teamScore(ourAway, theirAway, ourAwayCode, theirAwayCode);
+  const swappedHome = teamScore(ourHome, theirAway, ourHomeCode, theirAwayCode);
+  const swappedAway = teamScore(ourAway, theirHome, ourAwayCode, theirHomeCode);
+
+  const direct = directHome + directAway;
+  const swapped = swappedHome + swappedAway;
+  const best = direct >= swapped
+    ? { score: direct / 2, worst: Math.min(directHome, directAway), swapped: false }
+    : { score: swapped / 2, worst: Math.min(swappedHome, swappedAway), swapped: true };
+
+  return best;
+};
+
+// sportcast ships team logos as "/logos/hockey/nhl/vgk.webp" — the last path
+// segment is the club abbreviation, which matches the NHL codes we already use.
+export const codeFromLogo = (path) => {
+  const match = String(path ?? "").match(/\/([a-z0-9]{2,4})\.(?:webp|svg|png|jpe?g)$/i);
+  return match ? match[1].toUpperCase() : null;
+};
+
+export const minutesBetween = (a, b) => {
+  const left = new Date(a).getTime();
+  const right = new Date(b).getTime();
+
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return Number.POSITIVE_INFINITY;
+
+  return Math.abs(left - right) / 60000;
+};
+

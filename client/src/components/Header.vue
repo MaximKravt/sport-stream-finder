@@ -1,0 +1,73 @@
+<template>
+  <header class="bg-flashscore-darker shadow-lg sticky top-0 z-50">
+    <div class="container mx-auto px-4 py-3">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center space-x-4">
+          <div class="flex items-center space-x-2">
+            <Trophy class="w-8 h-8 text-flashscore-accent" />
+            <h1 class="text-2xl font-bold text-white">Flashscore</h1>
+          </div>
+          <span class="text-gray-400 text-sm hidden md:inline">
+            Прямые трансляции спортивных матчей
+          </span>
+        </div>
+
+        <div class="flex items-center space-x-4">
+          <!-- Live Indicator -->
+          <div v-if="liveCount > 0" class="flex items-center space-x-2 bg-live-red/20 px-3 py-1 rounded-full">
+            <div class="w-2 h-2 bg-live-red rounded-full animate-pulse-live"></div>
+            <span class="text-live-red font-semibold text-sm">{{ liveCount }} LIVE</span>
+          </div>
+
+          <!-- Standings -->
+          <button
+            @click="$emit('open-standings')"
+            class="flex items-center space-x-2 px-3 py-2 hover:bg-flashscore-dark rounded-lg transition-colors text-gray-300 hover:text-white"
+            title="Турнирные таблицы"
+          >
+            <Table2 class="w-5 h-5" />
+            <span class="text-sm font-medium hidden lg:inline">Таблицы</span>
+          </button>
+
+          <!-- Push Toggle -->
+          <PushToggle />
+
+          <!-- Refresh Button -->
+          <button
+            @click="handleRefresh"
+            :disabled="loading"
+            class="p-2 hover:bg-flashscore-dark rounded-lg transition-colors"
+            title="Обновить матчи"
+          >
+            <RefreshCw :class="['w-5 h-5', loading && 'animate-spin']" />
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+</template>
+
+<script setup>
+import { computed, onMounted } from "vue";
+import { RefreshCw, Table2, Trophy } from "lucide-vue-next";
+import { useMatchesStore } from "../stores/matchesStore";
+import PushToggle from "./PushToggle.vue";
+
+defineEmits(["open-standings"]);
+
+const matchesStore = useMatchesStore();
+
+const liveCount = computed(() => matchesStore.liveMatches.length);
+const loading = computed(() => matchesStore.loading);
+
+const handleRefresh = async () => {
+  await matchesStore.fetchMatches();
+  await matchesStore.fetchStreams();
+};
+
+onMounted(() => {
+  handleRefresh();
+  // Auto-refresh every 30 seconds
+  setInterval(handleRefresh, 30000);
+});
+</script>

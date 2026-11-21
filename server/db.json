@@ -1,0 +1,33 @@
+{
+  "streams": [
+    {
+      "id": "1791470622773",
+      "matchId": "khl_3000611",
+      "url": "https://liveball.sx/hockey/match/430536",
+      "title": "liveball ",
+      "createdAt": "2026-10-08T14:43:42.773Z"
+    },
+    {
+      "id": "1791470881137",
+      "matchId": "khl_3000611",
+      "url": "https://hd.kinopoisk.ru/sport/competition/34149/?playingContentId=37845&playingContentType=sport-event&watch=",
+      "title": "kinopoisk.ru",
+      "createdAt": "2026-10-08T14:48:01.137Z"
+    },
+    {
+      "id": "1791475768136",
+      "matchId": "khl_3002819",
+      "url": "https://smotret.tv/belarus-5",
+      "title": "Беларусь 5 ",
+      "createdAt": "2026-10-08T16:09:28.136Z"
+    },
+    {
+      "id": "1791496248867",
+      "matchId": "nhl-2026020057",
+      "url": "https://sportcast.online/event/baffalo_dallas_nhl_reg_091026",
+      "title": "sportcast",
+      "createdAt": "2026-10-08T21:50:48.867Z"
+    }
+  ],
+  "subscriptions": []
+}
