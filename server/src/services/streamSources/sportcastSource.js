@@ -16,9 +16,17 @@ import { codeFromLogo, minutesBetween, pairingScore } from "./nameMatching.js";
 //     "X-Frame-Options: DENY" and cannot be framed.
 // Their own embed.new.video player is intentionally not used: it validates the
 // Referer header and answers 403 to any other origin.
+//
+// VK — соцсеть, а соцсети в приложении больше не источники трансляций (эфир
+// легко закрывают или прячут за «ссылкой в чате»), поэтому по умолчанию
+// отдаётся только страница события. Вернуть VK-плеер можно переменной
+// STREAM_SPORTCAST_VK=1 — см. README, «Автоматический поиск трансляций».
 
 const HOST = "https://sportcast.online";
 const EVENTS_URL = `${HOST}/api/events`;
+
+// VK-embed включается только явно: по умолчанию Sportcast даёт ссылку на событие.
+const vkEnabled = () => process.env.STREAM_SPORTCAST_VK === "1";
 
 // Our sport ids against sportcast ones.
 const SPORTS = {
@@ -77,7 +85,7 @@ const eventPage = (event) => `${HOST}/event/${event.id}`;
 const toStreams = (event) => {
   const streams = [];
   const names = `${event.homeTeam?.name ?? ""} – ${event.awayTeam?.name ?? ""}`.trim();
-  const vk = toVkEmbed(event.vkVideoUrl);
+  const vk = vkEnabled() ? toVkEmbed(event.vkVideoUrl) : null;
 
   if (vk) {
     streams.push({

@@ -4,6 +4,11 @@ import {
   StandingsError,
   getStandings,
 } from "../services/standingsService.js";
+import {
+  KHL_LEAGUE_LOGO,
+  NHL_LEAGUE_LOGO,
+  footballLeagueLogo,
+} from "../services/leagueLogos.js";
 
 const router = express.Router();
 
@@ -19,12 +24,30 @@ router.get("/", (req, res) => {
           code,
           name: league.name,
           country: league.country,
+          // Логотип турнира (см. leagueLogos.js): клиент показывает его в
+          // списке лиг и в заголовке таблицы.
+          logo: footballLeagueLogo(code),
         })),
       },
-      { sport: "nhl", leagues: [{ code: "NHL", name: "National Hockey League" }] },
+      {
+        sport: "nhl",
+        leagues: [
+          {
+            code: "NHL",
+            name: "National Hockey League",
+            logo: NHL_LEAGUE_LOGO,
+          },
+        ],
+      },
       {
         sport: "khl",
-        leagues: [{ code: "KHL", name: "Континентальная хоккейная лига" }],
+        leagues: [
+          {
+            code: "KHL",
+            name: "Континентальная хоккейная лига",
+            logo: KHL_LEAGUE_LOGO,
+          },
+        ],
       },
     ],
   });

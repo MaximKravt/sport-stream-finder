@@ -2,7 +2,10 @@ import "dotenv/config";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { liveballSource } from "./streamSources/liveballSource.js";
+import { matchtvSource } from "./streamSources/matchtvSource.js";
 import { sportcastSource } from "./streamSources/sportcastSource.js";
+import { liveballEmbedUrl } from "./embedProxy.js";
+import { hlsProxyEnabled, hlsProxyPath, isHlsStreamUrl } from "./hlsProxy.js";
 
 // ---------------------------------------------------------------------------
 // Stream resolver
@@ -13,14 +16,20 @@ import { sportcastSource } from "./streamSources/sportcastSource.js";
 //
 // Sources are interchangeable: a provider gets the match from our own feed and
 // answers with [{ url, title, kind, source }]. "kind: embed" can be dropped into
-// <iframe>, "kind: link" only into a new tab.
+// <iframe> or played as HLS, "kind: link" only into a new tab.
 
 const PROVIDERS = {
   liveball: liveballSource,
+  matchtv: matchtvSource,
   sportcast: sportcastSource,
 };
 
-const DEFAULT_PROVIDERS = "sportcast,liveball";
+// Порядок задаёт порядок в списке «Доступные трансляции», а плеер запускает
+// первый поток автоматически. Соцсети из списка убраны совсем: эфиры YouTube и
+// VK — это чужие рестримы, которые открываются «по ссылке в чате» и живут до
+// первой жалобы, тогда как Sportcast, LiveBall и телеканалы «Матч ТВ» отдают
+// поток сами.
+const DEFAULT_PROVIDERS = "sportcast,liveball,matchtv";
 const DEFAULT_MIN_SCORE = 0.7;
 const DEFAULT_WINDOW_MINUTES = 45;
 
@@ -151,7 +160,36 @@ export const resolveStreams = async (match, overrides = {}) => {
     streams.push(stream);
   }
 
-  const payload = { streams, providers: config.providers, cached: false };
+  // Порядок в списке: сначала эфир телеканала, который прямо сейчас показывает
+  // именно этот матч (провайдер Матч ТВ сверяет поток с программой передач),
+  // затем потоки остальных провайдеров в их порядке, в самом конце — внешние
+  // страницы (kind: "link" — их нельзя открыть внутри плеера). Плеер запускает
+  // первый поток сам, поэтому им не должна оказаться ссылка в новую вкладку.
+  const rank = (stream) => {
+    if (stream.kind === "link") return 3;
+    if (stream.confirmed) return 0;
+    return 1;
+  };
+  const ordered = [...streams].sort((a, b) => rank(a) - rank(b));
+
+  // Ссылка для встраивания: у LiveBall это наш прокси, который отдаёт в плеер
+  // только матч (ручные привязки в stream-aliases.json тоже попадают сюда).
+  const embeddable = ordered.map((stream) => {
+    const embedUrl = stream.embedUrl ?? liveballEmbedUrl(stream.url);
+    return embedUrl ? { ...stream, embedUrl } : stream;
+  });
+
+  // HLS играет сам клиент, но манифест и сегменты идут через наш прокси:
+  // часть зеркал не отдаёт CORS, проверяет Referer или живёт по http://
+  // (на https-странице браузер такие запросы блокирует). playUrl — адрес
+  // прокси; url остаётся прямым и служит запасным вариантом в плеере.
+  const playable = embeddable.map((stream) =>
+    hlsProxyEnabled() && isHlsStreamUrl(stream.url)
+      ? { ...stream, playUrl: hlsProxyPath(stream.url) }
+      : stream,
+  );
+
+  const payload = { streams: playable, providers: config.providers, cached: false };
 
   // Negatives are cached too: an unlisted match must not be re-scraped on every
   // modal open.
@@ -160,4 +198,20 @@ export const resolveStreams = async (match, overrides = {}) => {
 
 export const clearResolverCache = () => {
   matchCache.clear();
+};
+
+// Прогрев на старте сервера: провайдеры, у которых есть тяжёлые каталоги, сами
+// скачивают их заранее (см. warmUp в matchtvSource). Ошибки глушим: сервер не
+// должен падать из-за недоступного чужого сайта — резолвер их и так переживает.
+export const warmUpStreamProviders = () => {
+  const { providers } = resolverConfig();
+
+  for (const id of providers) {
+    const provider = PROVIDERS[id];
+    if (typeof provider?.warmUp !== "function") continue;
+
+    Promise.resolve()
+      .then(() => provider.warmUp())
+      .catch((error) => console.error(`[streamResolver] ${id} warm-up failed:`, error.message));
+  }
 };

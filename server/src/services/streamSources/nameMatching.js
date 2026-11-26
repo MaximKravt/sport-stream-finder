@@ -95,6 +95,28 @@ const levenshtein = (a, b) => {
   return previous[b.length];
 };
 
+// Russian feeds shorten a city to the consonant skeleton of its name: khl.ru
+// writes "Металлург Мг" and "Динамо Мн" where the aggregators spell the cities
+// out ("Металлург Магнитогорск", "Динамо Минск"). The abbreviation keeps the
+// first letter and the remaining consonants in order — "Мг" ⊂ "Магнитогорск",
+// "Мн" ⊂ "Минск", "Мск" ⊂ "Москва" — so a subsequence test recognises them.
+// A single letter is not accepted: both "минск" and "москва" start with "м", and
+// guessing between the two would open the wrong stream.
+const isCityAbbreviation = (short, long) => {
+  if (short.length < 2 || short.length > 3 || long.length < 4) return false;
+  if (short[0] !== long[0]) return false;
+
+  let at = 0;
+
+  for (const letter of short) {
+    at = long.indexOf(letter, at);
+    if (at === -1) return false;
+    at += 1;
+  }
+
+  return true;
+};
+
 // 0..1 similarity of two single words. A full containment scores high because
 // aggregators love short forms ("Сити" for "Манчестер Сити").
 const wordScore = (a, b) => {
@@ -104,6 +126,12 @@ const wordScore = (a, b) => {
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
   if (short.length >= 4 && long.includes(short)) {
     return 0.86 + 0.14 * (short.length / long.length);
+  }
+
+  // An abbreviation is weaker evidence than a spelled-out name, so it lands
+  // below the containment score but still above the matching threshold.
+  if (isCityAbbreviation(short, long)) {
+    return 0.82 + 0.18 * (short.length / long.length);
   }
 
   return 1 - levenshtein(a, b) / Math.max(a.length, b.length);

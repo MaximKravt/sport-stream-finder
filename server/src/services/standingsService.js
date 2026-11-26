@@ -4,6 +4,23 @@ import {
   fetchCompetitionStandings,
   fixEncoding,
 } from "./footballService.js";
+import {
+  fetchFlashscoreCompetitionStandings,
+  FLASHSCORE_LEAGUES,
+  isFlashscoreEnabled,
+} from "./flashscoreService.js";
+// Лига Европы и Лига конференций УЕФА: football-data.org их не отдаёт, поэтому
+// таблицы общего этапа приходят из ESPN (espnLeagueService.js).
+import {
+  fetchEspnCompetitionStandings,
+  isEspnLeagueCode,
+  isEspnLeagueEnabled,
+} from "./espnLeagueService.js";
+import {
+  KHL_LEAGUE_LOGO,
+  NHL_LEAGUE_LOGO,
+  footballLeagueLogo,
+} from "./leagueLogos.js";
 
 // ---------------------------------------------------------------------------
 // Cache
@@ -83,6 +100,9 @@ const buildRow = ({
   team,
   logo = null,
   teamId = null,
+  // id команды для профиля клуба (GET /api/teams/:id); null — провайдер таблицы
+  // не даёт id, совместимого с профилем (например, резервный footballdata.io).
+  teamKey = null,
   played,
   wins,
   draws,
@@ -96,6 +116,7 @@ const buildRow = ({
   team,
   logo,
   teamId,
+  teamKey,
   played,
   wins,
   draws,
@@ -184,6 +205,9 @@ const buildNhlGroup = ({ id, name, rows, sequenceField, rules }) => {
         team: nhlTeamName(entry),
         logo: entry.teamLogo ?? null,
         teamId: entry.teamAbbrev?.default ?? null,
+        teamKey: entry.teamAbbrev?.default
+          ? `nhl-${entry.teamAbbrev.default}`
+          : null,
         played: toInt(entry.gamesPlayed),
         // В = победы в основное время, Н/ОТ = овертаймы и буллиты
         wins: regulationWins,
@@ -269,6 +293,8 @@ export const fetchNhlStandings = async () => {
     sport: "nhl",
     league: "NHL",
     leagueName: "National Hockey League",
+    // Логотип турнира для заголовка таблицы.
+    logo: NHL_LEAGUE_LOGO,
     season: formatSeason(rows[0]?.seasonId),
     source: NHL_STANDINGS_URL,
     updatedAt:
@@ -318,6 +344,7 @@ const khlStanding = (team) => {
     team: fixEncoding(team.name ?? "Клуб КХЛ"),
     logo: team.image ?? null,
     teamId: team.id ?? null,
+    teamKey: team.id ? `khl_${team.id}` : null,
     played: toInt(team.gp),
     // В = победы в основное время, Н/ОТ = овертаймы и буллиты, П = поражения
     wins: toInt(team.w),
@@ -429,6 +456,8 @@ export const fetchKhlStandings = async () => {
     sport: "khl",
     league: "KHL",
     leagueName: "Континентальная хоккейная лига",
+    // Логотип турнира для заголовка таблицы.
+    logo: KHL_LEAGUE_LOGO,
     season: null,
     source: KHL_STANDINGS_URL,
     updatedAt: new Date().toISOString(),
@@ -444,10 +473,12 @@ export const fetchKhlStandings = async () => {
 
 const FOOTBALL_DATA_IO_BASE = "https://footballdata.io/api/v1/leagues";
 
-// League codes follow the usual api-football naming (PL, PD, SA, BL1, FL1) and
-// happen to be exactly the codes football-data.org uses, so one set of keys
-// addresses both providers: `code` for football-data.org and `id` for
-// footballdata.io (the ids were confirmed through /countries/{country}/leagues).
+// League codes are the competition codes of football-data.org v4 (PL, PD, SA,
+// BL1, FL1, DED, PPL, BSA, ELC, CL), so one set of keys addresses both
+// providers: `code` for football-data.org and `id` for footballdata.io (the ids
+// were confirmed through /countries/{country}/leagues). `id: null` means the
+// backup provider has no table for the league — its free plan covers PL / PD
+// only, so the football service never falls back for such leagues.
 //
 // `zones` holds the cup / relegation lines of the competition: neither API
 // reports them, so they are declared here.
@@ -507,6 +538,94 @@ export const FOOTBALL_LEAGUES = {
       { from: 16, to: 18, type: ZONE.RELEGATION, label: "Вылет" },
     ],
   },
+  // Ниже — турниры, которые бесплатный TIER_ONE-токен football-data.org тоже
+  // открывает (проверено запросами к /competitions/{code}/standings). У
+  // резервного footballdata.io таблиц для них нет (`id: null`).
+  DED: {
+    code: "DED",
+    id: null,
+    name: "Eredivisie",
+    country: "Netherlands",
+    zones: [
+      { from: 1, to: 2, type: ZONE.EUROCUP, label: "Лига чемпионов" },
+      { from: 3, to: 4, type: ZONE.EUROCUP, label: "Лига Европы" },
+      { from: 17, to: 18, type: ZONE.RELEGATION, label: "Вылет" },
+    ],
+  },
+  PPL: {
+    code: "PPL",
+    id: null,
+    name: "Primeira Liga",
+    country: "Portugal",
+    zones: [
+      { from: 1, to: 2, type: ZONE.EUROCUP, label: "Лига чемпионов" },
+      { from: 3, to: 4, type: ZONE.EUROCUP, label: "Лига Европы" },
+      { from: 17, to: 18, type: ZONE.RELEGATION, label: "Вылет" },
+    ],
+  },
+  BSA: {
+    code: "BSA",
+    id: null,
+    name: "Campeonato Brasileiro Série A",
+    country: "Brazil",
+    zones: [
+      { from: 1, to: 4, type: ZONE.EUROCUP, label: "Кубок Либертадорес" },
+      { from: 17, to: 20, type: ZONE.RELEGATION, label: "Вылет" },
+    ],
+  },
+  // Чемпионшип — второй дивизион Англии: зелёный цвет помечает выход в АПЛ и
+  // плей-офф за него, красный — вылет в Лигу 1.
+  ELC: {
+    code: "ELC",
+    id: null,
+    name: "Championship",
+    country: "England",
+    zones: [
+      { from: 1, to: 2, type: ZONE.EUROCUP, label: "Выход в АПЛ" },
+      { from: 3, to: 6, type: ZONE.PLAYOFF, label: "Плей-офф за выход в АПЛ" },
+      { from: 22, to: 24, type: ZONE.RELEGATION, label: "Вылет" },
+    ],
+  },
+  // Лига чемпионов с сезона 2024/25 играется общим этапом из 36 клубов: топ-8
+  // выходят в 1/8 напрямую, 9–24 играют стыковые матчи, 25–36 выбывают.
+  CL: {
+    code: "CL",
+    id: null,
+    name: "UEFA Champions League",
+    country: "Europe",
+    zones: [
+      { from: 1, to: 8, type: ZONE.EUROCUP, label: "1/8 финала" },
+      { from: 9, to: 24, type: ZONE.PLAYOFF, label: "Стыковые матчи" },
+      { from: 25, to: 36, type: ZONE.RELEGATION, label: "Вне плей-офф" },
+    ],
+  },
+  // Лига Европы и Лига конференций: football-data.org их не отдаёт вовсе
+  // (`/v4/competitions` их не содержит), поэтому единственный источник —
+  // ESPN (espnLeagueService.js). Зоны провайдеры подписывают сами
+  // (`note.description`), а здесь они лежат как описание общего этапа: топ-8
+  // выходят в 1/8 напрямую, 9–24 играют стыковые матчи, 25–36 выбывают.
+  EL: {
+    code: "EL",
+    id: null,
+    name: "UEFA Europa League",
+    country: "Europe",
+    zones: [
+      { from: 1, to: 8, type: ZONE.EUROCUP, label: "1/8 финала" },
+      { from: 9, to: 24, type: ZONE.PLAYOFF, label: "Стыковые матчи" },
+      { from: 25, to: 36, type: ZONE.RELEGATION, label: "Вне плей-офф" },
+    ],
+  },
+  ECL: {
+    code: "ECL",
+    id: null,
+    name: "UEFA Conference League",
+    country: "Europe",
+    zones: [
+      { from: 1, to: 8, type: ZONE.EUROCUP, label: "1/8 финала" },
+      { from: 9, to: 24, type: ZONE.PLAYOFF, label: "Стыковые матчи" },
+      { from: 25, to: 36, type: ZONE.RELEGATION, label: "Вне плей-офф" },
+    ],
+  },
 };
 
 const FOOTBALL_PLAN_HINT =
@@ -540,6 +659,16 @@ const footballTeamName = (team) =>
 export const fetchFootballDataIoStandings = async (leagueCode) => {
   const league = resolveFootballLeague(leagueCode);
   const code = league.code;
+
+  // Резервный провайдер знает только лиги с числовым id (на бесплатном плане —
+  // PL и PD), поэтому для новых турниров он не должен даже пытаться запросить
+  // /leagues/null/standings.
+  if (!league.id) {
+    throw new StandingsError(
+      `У турнира ${code} нет резервного источника: таблица доступна только через football-data.org.`,
+      502,
+    );
+  }
 
   const apiKey = process.env.FOOTBALL_DATA_IO_KEY?.trim();
   if (!apiKey) {
@@ -643,12 +772,16 @@ export const fetchFootballDataIoStandings = async (leagueCode) => {
 // Football — primary provider: football-data.org
 // ---------------------------------------------------------------------------
 
-// "2026/27" from startDate / endDate — the API exposes raw dates only.
+// "2026/27" from startDate / endDate — the API exposes raw dates only. У
+// календарных чемпионатов (Бразилия) сезон укладывается в один год, поэтому
+// вместо «2026/26» показываем просто год.
 const orgSeason = (season) => {
   const start = String(season?.startDate ?? "").slice(0, 4);
   const end = String(season?.endDate ?? "").slice(0, 4);
 
-  return start && end ? `${start}/${end.slice(2)}` : null;
+  if (!start || !end) return null;
+
+  return start === end ? start : `${start}/${end.slice(2)}`;
 };
 
 export const fetchFootballOrgStandings = async (leagueCode) => {
@@ -671,7 +804,7 @@ export const fetchFootballOrgStandings = async (leagueCode) => {
     league: league.code,
     leagueName: payload.competition?.name ?? league.name,
     country: payload.area?.name ?? league.country,
-    logo: payload.competition?.emblem ?? null,
+    logo: payload.competition?.emblem ?? footballLeagueLogo(league.code),
     season: orgSeason(payload.season),
     source: payload.source,
     updatedAt: new Date().toISOString(),
@@ -688,6 +821,7 @@ export const fetchFootballOrgStandings = async (leagueCode) => {
             team: fixEncoding(entry.team?.name ?? entry.team?.shortName ?? "—"),
             logo: entry.team?.crest ?? null,
             teamId: entry.team?.id ?? null,
+            teamKey: entry.team?.id ? `fb_${entry.team.id}` : null,
             played: toInt(entry.playedGames),
             wins: toInt(entry.won),
             draws: toInt(entry.draw),
@@ -703,12 +837,124 @@ export const fetchFootballOrgStandings = async (leagueCode) => {
   };
 };
 
-// football-data.org is the primary provider: its free TIER_ONE token covers all
-// five top leagues, whereas footballdata.io restricts the free plan to PL / PD.
+// ---------------------------------------------------------------------------
+// Football — optional primary provider: Flashscore
+//   https://<FLASHSCORE_SCRAPER_URL>/tournaments/standings?tournament=<путь>
+// ---------------------------------------------------------------------------
+
+// The scraper brings its own zones (`q1…q5` / `r1…r3` plus a colour), but this
+// project keeps the zones of FOOTBALL_LEAGUES for it as well: the legend, the
+// Russian labels and the coloured bars then look the same no matter which
+// provider answered. The row contract, the flat list and the 20 minute cache
+// are shared with the other providers.
+export const fetchFlashscoreStandings = async (leagueCode) => {
+  const league = resolveFootballLeague(leagueCode);
+
+  // Обе таблицы лиг (FOOTBALL_LEAGUES и FLASHSCORE_LEAGUES) знают одни и те же
+  // коды — проверка нужна лишь на случай, если провайдер отстанет от проекта.
+  if (!FLASHSCORE_LEAGUES[league.code]) {
+    throw new StandingsError(
+      `Провайдер Flashscore не поддерживает лигу ${league.code}.`,
+      400,
+    );
+  }
+
+  let payload;
+  try {
+    payload = await fetchFlashscoreCompetitionStandings(league.code);
+  } catch (error) {
+    throw new StandingsError(error.message, error.providerStatus ?? 502);
+  }
+
+  const entries = payload.table;
+
+  return {
+    sport: "football",
+    league: league.code,
+    // Провайдер подписывает турнир по-своему («LaLiga», «Liga Portugal»,
+    // «Champions League»), поэтому заголовок берётся из FOOTBALL_LEAGUES: он
+    // одинаков для любого провайдера и совпадает с названием в ленте.
+    leagueName: league.name,
+    country: payload.country ?? league.country,
+    logo: payload.logo ?? footballLeagueLogo(league.code),
+    season: payload.season ?? null,
+    source: payload.source,
+    provider: "Flashscore",
+    updatedAt: new Date().toISOString(),
+    groups: [
+      {
+        id: "overall",
+        name: "Общая таблица",
+        legend: legendFor(league.zones),
+        rows: entries.map((entry, index) => {
+          const position = toInt(entry.rank) || index + 1;
+
+          return buildRow({
+            position,
+            team: fixEncoding(entry.team?.name ?? "—"),
+            logo: entry.team?.logo ?? null,
+            teamId: entry.team?.id ?? null,
+            teamKey: entry.team?.id ? `fs_${entry.team.id}` : null,
+            played: toInt(entry.matches_played),
+            wins: toInt(entry.wins),
+            draws: toInt(entry.draws),
+            losses: toInt(entry.losses),
+            goalsFor: toInt(entry.goals_for),
+            goalsAgainst: toInt(entry.goals_against),
+            points: toInt(entry.points),
+            zone: zoneFor(position, league.zones),
+          });
+        }),
+      },
+    ],
+  };
+};
+
+// football-data.org is the default provider and the fallback of the optional
+// Flashscore scraper: its free TIER_ONE token covers the top-5 leagues plus
+// DED / PPL / BSA / ELC / CL, whereas footballdata.io serves only the leagues
+// with a known `id` (its free plan allows PL / PD).
 // footballdata.io stays as a fallback so an outage (or a 429) on the primary
 // source does not empty the football tables entirely.
+//
+// Лига Европы и Лига конференций — исключение: у football-data.org их нет в
+// принципе, а у Flashscore-скрапера нет в списке лиг, поэтому таблицу отдаёт
+// ESPN без резерва (espnLeagueService.js).
 export const fetchFootballStandings = async (leagueCode) => {
   const league = resolveFootballLeague(leagueCode);
+  const flashscoreEnabled = isFlashscoreEnabled();
+
+  if (isEspnLeagueCode(league.code)) {
+    // Флаг ESPN_STATS выключает все данные ESPN — вместе с обогащением матчей
+    // fb_ гаснет и лента этих турниров, поэтому таблица отвечает понятной
+    // ошибкой, а не пустым списком.
+    if (!isEspnLeagueEnabled()) {
+      throw new StandingsError(
+        `Таблица ${league.name} приходит из ESPN, а он выключен флагом ESPN_STATS в server/.env.`,
+        500,
+      );
+    }
+
+    try {
+      return await fetchEspnCompetitionStandings(league.code);
+    } catch (error) {
+      throw error instanceof StandingsError
+        ? error
+        : new StandingsError(error.message, error.status ?? 502);
+    }
+  }
+
+  // FLASHSCORE_SCRAPER_URL задан — таблицу берём из локального скрапера, а
+  // football-data.org остаётся резервом (например, когда сервис не запущен).
+  if (flashscoreEnabled) {
+    try {
+      return await fetchFlashscoreStandings(league.code);
+    } catch (error) {
+      console.warn(
+        `[Standings] ${league.code}: Flashscore недоступен (${error.message}) — пробуем football-data.org.`,
+      );
+    }
+  }
 
   if (process.env.FOOTBALL_DATA_KEY?.trim()) {
     try {
@@ -716,7 +962,11 @@ export const fetchFootballStandings = async (leagueCode) => {
     } catch (error) {
       // 429 means "10 requests/minute", i.e. transient, and its message is
       // accurate — surfacing it beats masking it with a fallback-provider error.
-      if (error.status === 429 || !process.env.FOOTBALL_DATA_IO_KEY?.trim()) {
+      if (
+        error.status === 429 ||
+        !league.id ||
+        !process.env.FOOTBALL_DATA_IO_KEY?.trim()
+      ) {
         throw error;
       }
 
@@ -728,7 +978,9 @@ export const fetchFootballStandings = async (leagueCode) => {
 
   if (!process.env.FOOTBALL_DATA_IO_KEY?.trim()) {
     throw new StandingsError(
-      "Не задан ключ футбольных таблиц: добавьте FOOTBALL_DATA_KEY (football-data.org) или FOOTBALL_DATA_IO_KEY (footballdata.io) в server/.env.",
+      flashscoreEnabled
+        ? "Футбольная таблица недоступна: сервис Flashscore (FLASHSCORE_SCRAPER_URL) не ответил, а ключ football-data.org не задан. Добавьте FOOTBALL_DATA_KEY в server/.env или запустите сервис-скрапер."
+        : "Не задан ключ футбольных таблиц: добавьте FOOTBALL_DATA_KEY (football-data.org) или FOOTBALL_DATA_IO_KEY (footballdata.io) в server/.env.",
       500,
     );
   }

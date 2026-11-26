@@ -1,5 +1,6 @@
 import axios from "axios";
 import { minutesBetween, pairingScore } from "./nameMatching.js";
+import { liveballEmbedUrl } from "../embedProxy.js";
 
 // ---------------------------------------------------------------------------
 // LiveBall
@@ -103,6 +104,9 @@ const fetchFixtures = async (listing) => {
 const toStream = (fixture) => ({
   id: `liveball:${fixture.href}`,
   url: `${HOST}${fixture.href}`,
+  // Плеер открывает матч через наш прокси: в кадре виден только сам матч, а не
+  // вся страница сайта (см. services/embedProxy.js).
+  embedUrl: liveballEmbedUrl(`${HOST}${fixture.href}`),
   title: `LiveBall · ${fixture.home} – ${fixture.away}`,
   kind: "embed",
   source: "liveball",

@@ -1,5 +1,7 @@
 import axios from "axios";
 import "dotenv/config";
+import { getEspnFootballExtras, isEspnStatsEnabled } from "./espnStatsService.js";
+import { footballLeagueLogo } from "./leagueLogos.js";
 
 // football-data.org v4 is the single source for football matches and standings.
 // The free TIER_ONE plan covers the top competitions (PL, PD, SA, BL1, FL1, CL,
@@ -135,7 +137,18 @@ export const fixEncoding = (value) => {
 
 // Competitions of the football feed. The request is filtered by them, because the
 // free plan answers the unfiltered /matches with a single competition only.
-const FOOTBALL_MATCH_COMPETITIONS = ["PL", "PD", "SA", "BL1", "FL1"];
+const FOOTBALL_MATCH_COMPETITIONS = [
+  "PL",
+  "PD",
+  "SA",
+  "BL1",
+  "FL1",
+  "DED",
+  "PPL",
+  "BSA",
+  "ELC",
+  "CL",
+];
 
 // The client polls /api/matches every 30 seconds and the live poller asks every
 // two minutes, while the free plan allows only 10 requests per minute — so an
@@ -166,6 +179,13 @@ const normalizeStatus = (match) => {
   return "UPCOMING";
 };
 
+// Id команды для профиля клуба (GET /api/teams/:id): это числовой id
+// football-data.org, тот же, что в /teams/{id}.
+const toFootballTeamId = (teamId) =>
+  teamId === null || teamId === undefined || teamId === ""
+    ? null
+    : `fb_${teamId}`;
+
 const mapMatch = (match, index) => {
   const status = normalizeStatus(match);
 
@@ -173,6 +193,10 @@ const mapMatch = (match, index) => {
     id: `fb_${match.id ?? index}`,
     sport: "football",
     league: fixEncoding(match.competition?.name || "Футбол"),
+    // Эмблему турнира v4 отдаёт вместе с соревнованием; если её нет, берётся
+    // картинка по коду лиги (клиент без картинки рисует кружок с инициалами).
+    leagueLogo:
+      match.competition?.emblem ?? footballLeagueLogo(match.competition?.code),
     homeTeam: fixEncoding(
       match.homeTeam?.name || match.homeTeam?.shortName || "Хозяева",
     ),
@@ -183,6 +207,12 @@ const mapMatch = (match, index) => {
     // sites use the same kind of code in their logo paths.
     homeTeamCode: match.homeTeam?.tla ?? null,
     awayTeamCode: match.awayTeam?.tla ?? null,
+    // Эмблемы клубов v4 отдаёт вместе с командой — карточка матча их показывает
+    // (без картинки клиент рисует кружок с инициалами).
+    homeTeamLogo: match.homeTeam?.crest ?? null,
+    awayTeamLogo: match.awayTeam?.crest ?? null,
+    homeTeamId: toFootballTeamId(match.homeTeam?.id),
+    awayTeamId: toFootballTeamId(match.awayTeam?.id),
     homeScore: match.score?.fullTime?.home ?? 0,
     awayScore: match.score?.fullTime?.away ?? 0,
     status,
@@ -347,7 +377,18 @@ const ioLiveLabel = (match) => {
 // ---------------------------------------------------------------------------
 
 // Competition codes this project asks for standings.
-export const FOOTBALL_STANDINGS_CODES = ["PL", "PD", "SA", "BL1", "FL1", "CL"];
+export const FOOTBALL_STANDINGS_CODES = [
+  "PL",
+  "PD",
+  "SA",
+  "BL1",
+  "FL1",
+  "DED",
+  "PPL",
+  "BSA",
+  "ELC",
+  "CL",
+];
 
 const resolveStandingsCode = (leagueCode) => {
   const code = String(leagueCode ?? "")
@@ -463,4 +504,526 @@ export const getStandings = async (leagueCode) => {
     teamId: entry.team?.id ?? null,
     crest: entry.team?.crest ?? null,
   }));
+};
+// ---------------------------------------------------------------------------
+// Match Center — детали одного матча
+// ---------------------------------------------------------------------------
+//
+// Бесплатный тариф football-data.org отдаёт по матчу только счёт и служебные
+// поля: статистики и составов в v4 нет, событий (голы, карточки, замены) — тоже.
+// Поэтому эти разделы добираются из публичного JSON ESPN (espnStatsService.js):
+// если событие нашлось, клиент показывает статистику, составы и ход матча.
+// Флаг ESPN_STATS=off в server/.env возвращает прежнее поведение — разделы
+// помечаются unsupported («провайдер не отдаёт»).
+//
+//   /matches/{id}                                — счёт, стадион, арбитры, тур
+//   /matches/{id}/head2head?limit=10             — очные встречи
+//   /teams/{id}/matches?status=FINISHED&limit=5  — форма
+//
+// Одна загрузка деталей — 4 запроса при лимите 10 в минуту, поэтому результат
+// кэшируется на 5 минут. ESPN кэшируется отдельно: расписание дня — 10 минут,
+// сводка живого матча — 30 секунд.
+
+const FOOTBALL_DETAIL_TTL_MS = 5 * 60 * 1000;
+const footballDetailsCache = new Map();
+
+const STAGE_LABELS = {
+  REGULAR_SEASON: "Регулярный сезон",
+  GROUP_STAGE: "Групповой этап",
+  PLAYOFFS: "Плей-офф",
+  LEAGUE_PHASE: "Общий этап",
+  QUALIFICATION: "Квалификация",
+};
+
+// «2026/27» из season.startDate / season.endDate.
+const seasonLabel = (season) => {
+  const start = String(season?.startDate ?? "").slice(0, 4);
+  const end = String(season?.endDate ?? "").slice(2, 4);
+  return start && end ? `${start}/${end}` : "";
+};
+
+const stageLabel = (match) => {
+  const stage = STAGE_LABELS[match.stage] ?? "";
+  const matchday = match.matchday ? `Тур ${match.matchday}` : "";
+
+  return [stage, matchday].filter(Boolean).join(" · ");
+};
+
+const scoreOf = (match) => {
+  const fullTime = match?.score?.fullTime ?? {};
+
+  return typeof fullTime.home === "number" && typeof fullTime.away === "number"
+    ? { home: fullTime.home, away: fullTime.away }
+    : null;
+};
+
+// Счёт по таймам — единственное «событие», которое отдаёт бесплатный тариф.
+const buildFootballTimeline = (match, status) => {
+  const halfTime = match.score?.halfTime ?? {};
+  const fullTime = match.score?.fullTime ?? {};
+  const events = [];
+
+  if (typeof halfTime.home === "number" && typeof halfTime.away === "number") {
+    events.push({
+      period: 1,
+      periodLabel: "1-й тайм",
+      minute: "45'",
+      type: "info",
+      side: null,
+      player: "Перерыв",
+      assist: "",
+      detail: "",
+      score: `${halfTime.home}:${halfTime.away}`,
+    });
+  }
+
+  if (typeof fullTime.home === "number" && typeof fullTime.away === "number") {
+    events.push({
+      period: 2,
+      periodLabel: "2-й тайм",
+      minute: status === "FINISHED" ? "90'" : "",
+      type: "info",
+      side: null,
+      player: status === "FINISHED" ? "Итог" : "Текущий счёт",
+      assist: "",
+      detail: "",
+      score: `${fullTime.home}:${fullTime.away}`,
+    });
+  }
+
+  return events;
+};
+// Форма: последние завершённые матчи команды, счёт — в её пользу. Текущий матч
+// исключаем — он и так показан в шапке Match Center.
+const toFootballForm = (matches, teamId, currentMatchId) =>
+  (matches ?? [])
+    .filter((match) => match.id !== currentMatchId)
+    .map((match) => {
+      const score = scoreOf(match);
+      if (!score) return null;
+
+      const isHome = match.homeTeam?.id === teamId;
+      const own = isHome ? score.home : score.away;
+      const opponentScore = isHome ? score.away : score.home;
+      const opponent = isHome ? match.awayTeam : match.homeTeam;
+
+      return {
+        result: own > opponentScore ? "W" : own === opponentScore ? "D" : "L",
+        opponent: fixEncoding(opponent?.shortName || opponent?.name || ""),
+        opponentLogo: opponent?.crest ?? null,
+        score: `${own}:${opponentScore}`,
+        venue: isHome ? "home" : "away",
+        date: String(match.utcDate ?? "").slice(0, 10) || null,
+        note: null,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+    .slice(0, 5);
+
+// Очные встречи: сводка считается в пользу команд текущего матча (aggregates
+// провайдера приходят для этого запроса нулевыми, поэтому не используются).
+const toFootballH2h = (payload, { homeId, awayId, currentMatchId }) => {
+  const summary = {
+    total: 0,
+    homeWins: 0,
+    draws: 0,
+    awayWins: 0,
+    homeGoals: 0,
+    awayGoals: 0,
+  };
+  const meetings = [];
+
+  for (const match of payload?.matches ?? []) {
+    if (match.id === currentMatchId) continue;
+
+    const score = scoreOf(match);
+    if (!score) continue;
+
+    const homeIsCurrentHome = match.homeTeam?.id === homeId;
+    summary.total += 1;
+    summary.homeGoals += homeIsCurrentHome ? score.home : score.away;
+    summary.awayGoals += homeIsCurrentHome ? score.away : score.home;
+
+    if (score.home === score.away) {
+      summary.draws += 1;
+    } else {
+      const winnerId =
+        score.home > score.away ? match.homeTeam?.id : match.awayTeam?.id;
+      if (winnerId === homeId) summary.homeWins += 1;
+      if (winnerId === awayId) summary.awayWins += 1;
+    }
+
+    meetings.push({
+      date: String(match.utcDate ?? "").slice(0, 10) || null,
+      homeTeam: fixEncoding(
+        match.homeTeam?.shortName || match.homeTeam?.name || "",
+      ),
+      awayTeam: fixEncoding(
+        match.awayTeam?.shortName || match.awayTeam?.name || "",
+      ),
+      homeLogo: match.homeTeam?.crest ?? null,
+      awayLogo: match.awayTeam?.crest ?? null,
+      homeScore: score.home,
+      awayScore: score.away,
+      note: fixEncoding(match.competition?.name ?? "") || null,
+    });
+  }
+
+  meetings.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  return {
+    title: "Очные встречи",
+    summary,
+    meetings: meetings.slice(0, 8),
+  };
+};
+
+// Публичный вход Match Center для футбола. force — кнопка «Обновить» на
+// клиенте: значение минует собственный кэш деталей (у football-data.org лимит
+// 10 запросов в минуту, поэтому обновление инициирует только пользователь).
+export const getFootballMatchDetails = async (matchId, { force = false } = {}) => {
+  const id = String(matchId ?? "").trim();
+
+  if (!/^\d+$/.test(id)) {
+    throw Object.assign(new Error(`Некорректный id матча: ${id}`), {
+      providerStatus: 400,
+    });
+  }
+
+  const cached = footballDetailsCache.get(id);
+  if (!force && cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const apiKey = readApiKey();
+  if (!apiKey) {
+    throw Object.assign(new Error("FOOTBALL_DATA_KEY is not set"), {
+      providerStatus: 500,
+    });
+  }
+
+  const [matchResponse, h2hResponse] = await Promise.all([
+    requestApi(apiKey, `/matches/${id}`),
+    // Очные встречи — необязательный раздел: без них остальное всё равно покажем.
+    requestApi(apiKey, `/matches/${id}/head2head`, { limit: 10 }).catch(
+      (error) => {
+        logApiError("Head2Head", error, id);
+        return null;
+      },
+    ),
+  ]);
+
+  const match = matchResponse.data;
+  if (!match?.id) {
+    throw Object.assign(new Error(`Матч ${id} не найден.`), {
+      providerStatus: 404,
+    });
+  }
+
+  const homeId = match.homeTeam?.id ?? null;
+  const awayId = match.awayTeam?.id ?? null;
+  const status = normalizeStatus(match);
+  const fullTime = match.score?.fullTime ?? {};
+
+  // Названия нужны и в ответе, и в поиске события ESPN — считаем один раз.
+  const homeName = fixEncoding(
+    match.homeTeam?.name || match.homeTeam?.shortName || "Хозяева",
+  );
+  const awayName = fixEncoding(
+    match.awayTeam?.name || match.awayTeam?.shortName || "Гости",
+  );
+
+  // Статистика, составы и события матча: бесплатный тариф football-data.org их
+  // не отдаёт, поэтому раздел добирается из ESPN (espnStatsService.js). Запрос
+  // идёт параллельно с формой, а сбой обогащения не мешает остальному ответу.
+  const espnExtras = getEspnFootballExtras({
+    leagueCode: match.competition?.code,
+    utcDate: match.utcDate,
+    homeTeam: homeName,
+    awayTeam: awayName,
+    status,
+  }).catch((error) => {
+    console.warn(`[Football] ESPN extras for ${id}: ${error.message}`);
+    return null;
+  });
+
+  const [homeForm, awayForm] = await Promise.all([
+    homeId
+      ? requestApi(apiKey, `/teams/${homeId}/matches`, {
+          status: "FINISHED",
+          limit: 5,
+        })
+          .then((response) =>
+            toFootballForm(response.data?.matches, homeId, match.id),
+          )
+          .catch(() => [])
+      : [],
+    awayId
+      ? requestApi(apiKey, `/teams/${awayId}/matches`, {
+          status: "FINISHED",
+          limit: 5,
+        })
+          .then((response) =>
+            toFootballForm(response.data?.matches, awayId, match.id),
+          )
+          .catch(() => [])
+      : [],
+  ]);
+
+  const espn = await espnExtras;
+
+  const referees = (match.referees ?? []).map((referee) => ({
+    name: fixEncoding(referee.name ?? ""),
+    type: String(referee.type ?? "REFEREE").toUpperCase(),
+  }));
+
+  const value = {
+    // Обогащение из ESPN подписано в provider, чтобы в интерфейсе и логах было
+    // видно, откуда взялись статистика и составы.
+    provider: espn ? "football-data.org + ESPN" : "football-data.org",
+    league: fixEncoding(match.competition?.name || "Футбол"),
+    // Логотип турнира для шапки Match Center.
+    leagueLogo:
+      match.competition?.emblem ?? footballLeagueLogo(match.competition?.code),
+    homeTeam: homeName,
+    awayTeam: awayName,
+    homeTeamId: toFootballTeamId(match.homeTeam?.id),
+    awayTeamId: toFootballTeamId(match.awayTeam?.id),
+    // Эмблемы для шапки Match Center.
+    homeTeamLogo: match.homeTeam?.crest ?? null,
+    awayTeamLogo: match.awayTeam?.crest ?? null,
+    homeScore: fullTime.home ?? 0,
+    awayScore: fullTime.away ?? 0,
+    status,
+    startTime: match.utcDate ?? null,
+    period:
+      status === "LIVE" ? (match.minute ? `${match.minute}'` : "Live") : "",
+    info: {
+      // ESPN отдаёт арену даже там, где v4 её не прислал (кубки, нейтральные поля).
+      venue: fixEncoding(match.venue ?? "") || espn?.venue || "",
+      location: fixEncoding(match.area?.name ?? ""),
+      date: String(match.utcDate ?? "").slice(0, 10) || null,
+      season: seasonLabel(match.season),
+      stage: stageLabel(match),
+      coaches: [],
+      referees: referees
+        .filter((referee) => !referee.type.includes("ASSISTANT"))
+        .map((referee) => referee.name)
+        .filter(Boolean),
+      linesmen: referees
+        .filter((referee) => referee.type.includes("ASSISTANT"))
+        .map((referee) => referee.name)
+        .filter(Boolean),
+    },
+    // ESPN даёт голы, карточки и замены — если события нашлись, они заменяют
+    // минимальный таймлайн из счёта по таймам.
+    timeline: espn?.timeline?.length
+      ? espn.timeline
+      : buildFootballTimeline(match, status),
+    stats: espn?.stats ?? [],
+    lineups: espn?.lineups ?? null,
+    h2h: toFootballH2h(h2hResponse?.data, {
+      homeId,
+      awayId,
+      currentMatchId: match.id,
+    }),
+    form: { home: homeForm, away: awayForm },
+    // Обогащение включено — значит статистика и составы у провайдера есть,
+    // и пустой раздел должен попасть в `degraded` («данных за матч нет»), а не
+    // в `unsupported`. Без флага поведение прежнее: разделов нет в принципе.
+    unsupported: isEspnStatsEnabled() ? [] : ["stats", "lineups"],
+  };
+
+  footballDetailsCache.set(id, {
+    expiresAt: Date.now() + FOOTBALL_DETAIL_TTL_MS,
+    value,
+  });
+
+  return value;
+};
+
+// ---------------------------------------------------------------------------
+// Профиль команды — результаты, календарь, состав
+// ---------------------------------------------------------------------------
+//
+// Источник — football-data.org v4:
+//   /teams/{id}                    — клуб: арена, год основания, тренер, состав;
+//   /teams/{id}/matches?status=... — сыгранные матчи и календарь.
+//
+// Бесплатный тариф отдаёт состав только для клубов топ-лиг: если `squad` пуст,
+// раздел помечается как недоступный у провайдера.
+
+const FOOTBALL_SQUAD_GROUPS = [
+  { key: "goalkeeper", title: "Вратари" },
+  { key: "defence", title: "Защитники" },
+  { key: "midfield", title: "Полузащитники" },
+  { key: "offence", title: "Нападающие" },
+];
+
+const FOOTBALL_POSITION_KEYS = FOOTBALL_SQUAD_GROUPS.map((group) => group.key);
+
+// API отдаёт только дату рождения — возраст считаем сами.
+const ageFromBirthDate = (value) => {
+  const birth = new Date(String(value ?? ""));
+  if (Number.isNaN(birth.getTime())) return null;
+
+  const year = 365.25 * 24 * 60 * 60 * 1000;
+  return Math.max(0, Math.floor((Date.now() - birth.getTime()) / year));
+};
+
+// Заявка: позиция из API — Goalkeeper / Defence / Midfield / Offence.
+// Незнакомые позиции не теряем, а показываем отдельной группой.
+const toFootballSquad = (squad) => {
+  const groups = FOOTBALL_SQUAD_GROUPS.map(({ key, title }) => ({
+    title,
+    players: (squad ?? []).filter(
+      (player) => String(player?.position ?? "").toLowerCase() === key,
+    ),
+  }));
+
+  const others = (squad ?? []).filter(
+    (player) =>
+      !FOOTBALL_POSITION_KEYS.includes(
+        String(player?.position ?? "").toLowerCase(),
+      ),
+  );
+  if (others.length > 0) groups.push({ title: "Прочие", players: others });
+
+  return groups
+    .map((group) => ({
+      title: group.title,
+      players: group.players
+        .map((player) => ({
+          number: player.shirtNumber ?? null,
+          name: fixEncoding(player.name ?? ""),
+          position: player.position ?? "",
+          country: player.nationality ?? "",
+          age: ageFromBirthDate(player.dateOfBirth),
+          image: null,
+        }))
+        .sort((a, b) => (a.number ?? 99) - (b.number ?? 99)),
+    }))
+    .filter((group) => group.players.length > 0);
+};
+
+// Строка списка матчей клуба: results = true — сыгранный матч со счётом,
+// false — матч календаря.
+const toFootballTeamMatch = (match, teamId, { results }) => {
+  const isHome = match.homeTeam?.id === teamId;
+  const opponent = isHome ? match.awayTeam : match.homeTeam;
+  const fullTime = match.score?.fullTime ?? {};
+  const hasScore =
+    typeof fullTime.home === "number" && typeof fullTime.away === "number";
+  const own = hasScore ? (isHome ? fullTime.home : fullTime.away) : null;
+  const opponentScore = hasScore
+    ? isHome
+      ? fullTime.away
+      : fullTime.home
+    : null;
+  // v4 кладёт в score отдельные блоки для овертайма и серии пенальти.
+  const note =
+    typeof match.score?.penalties?.home === "number"
+      ? "по пенальти"
+      : typeof match.score?.extraTime?.home === "number"
+        ? "в доп. время"
+        : null;
+
+  return {
+    matchId: match.id ? `fb_${match.id}` : null,
+    date: String(match.utcDate ?? "").slice(0, 10) || null,
+    competition: fixEncoding(match.competition?.name ?? ""),
+    opponent: fixEncoding(opponent?.name || opponent?.shortName || ""),
+    opponentId: toFootballTeamId(opponent?.id),
+    opponentLogo: opponent?.crest ?? null,
+    venue: isHome ? "home" : "away",
+    startTime: match.utcDate ?? null,
+    score: results && hasScore ? `${own}:${opponentScore}` : "",
+    ownScore: results ? own : null,
+    opponentScore: results ? opponentScore : null,
+    result:
+      !results || !hasScore
+        ? null
+        : own > opponentScore
+          ? "W"
+          : own < opponentScore
+            ? "L"
+            : "D",
+    note,
+  };
+};
+
+// Публичный вход профиля команды для football-data.org.
+export const getFootballTeamProfile = async (teamId) => {
+  const apiKey = readApiKey();
+  if (!apiKey) {
+    throw Object.assign(new Error("FOOTBALL_DATA_KEY is not set"), {
+      providerStatus: 500,
+    });
+  }
+
+  // Сыгранные матчи и календарь — необязательные разделы: без них профиль
+  // клуба всё равно показываем.
+  const [teamResponse, finishedResponse, scheduledResponse] = await Promise.all([
+    requestApi(apiKey, `/teams/${teamId}`),
+    requestApi(apiKey, `/teams/${teamId}/matches`, {
+      status: "FINISHED",
+      limit: 5,
+    }).catch((error) => {
+      logApiError("TeamMatches", error, teamId);
+      return null;
+    }),
+    requestApi(apiKey, `/teams/${teamId}/matches`, {
+      status: "SCHEDULED",
+      limit: 5,
+    }).catch((error) => {
+      logApiError("TeamMatches", error, teamId);
+      return null;
+    }),
+  ]);
+
+  const team = teamResponse.data;
+  if (!team?.id) {
+    throw Object.assign(new Error(`Команда ${teamId} не найдена.`), {
+      providerStatus: 404,
+    });
+  }
+
+  // v4 отдаёт матчи по возрастанию даты — для каждого раздела свой порядок.
+  const byDate = (matches, direction) =>
+    [...(matches ?? [])].sort((a, b) =>
+      direction === "desc"
+        ? String(b.utcDate).localeCompare(String(a.utcDate))
+        : String(a.utcDate).localeCompare(String(b.utcDate)),
+    );
+
+  const results = byDate(finishedResponse?.data?.matches, "desc")
+    .slice(0, 5)
+    .map((match) => toFootballTeamMatch(match, team.id, { results: true }));
+
+  const calendar = byDate(scheduledResponse?.data?.matches, "asc")
+    .slice(0, 5)
+    .map((match) => toFootballTeamMatch(match, team.id, { results: false }));
+
+  const squadGroups = toFootballSquad(team.squad);
+  const competition = fixEncoding(team.runningCompetitions?.[0]?.name ?? "");
+
+  return {
+    provider: "football-data.org",
+    league: competition || "Футбол",
+    team: {
+      name: fixEncoding(team.name ?? team.shortName ?? "Клуб"),
+      logo: team.crest ?? null,
+      location: fixEncoding(team.area?.name ?? ""),
+      division: competition,
+      conference: "",
+      founded: team.founded ?? null,
+      venue: fixEncoding(team.venue ?? ""),
+      coach: fixEncoding(team.coach?.name ?? ""),
+      // Итог сезона v4 отдаёт только в таблице — здесь его не считаем.
+      record: null,
+    },
+    results,
+    calendar,
+    squad: { groups: squadGroups },
+    unsupported: squadGroups.length === 0 ? ["squad"] : [],
+  };
 };
