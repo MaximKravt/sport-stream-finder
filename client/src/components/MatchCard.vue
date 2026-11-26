@@ -1,10 +1,9 @@
 <template>
   <div
-    @click="emitOpenStream"
+    @click="emitOpenDetails"
     :class="[
-      'bg-flashscore-darker rounded-lg p-4 transition-all duration-200 hover:shadow-xl border-l-4',
+      'bg-flashscore-darker rounded-lg p-4 transition-all duration-200 hover:shadow-xl border-l-4 cursor-pointer',
       match.status === 'LIVE' ? 'border-live-green' : match.status === 'FINISHED' ? 'border-gray-600' : 'border-gray-700',
-      watchPhase !== 'finished' ? 'cursor-pointer' : '',
     ]"
   >
     <div class="flex items-center justify-between">
@@ -34,7 +33,25 @@
         <!-- Teams -->
         <div class="space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-white font-medium">{{ match.homeTeam }}</span>
+            <div class="flex items-center gap-2 min-w-0">
+              <TeamLogo
+                :src="match.homeTeamLogo"
+                :name="match.homeTeam"
+                size="w-6 h-6"
+                text="text-xs"
+              />
+              <!-- Клик по названию команды открывает её профиль (результаты,
+                   календарь, состав); без id команды это обычный текст. -->
+              <button
+                v-if="match.homeTeamId"
+                @click.stop="emit('open-team', match.homeTeamId)"
+                class="text-white font-medium text-left truncate hover:text-flashscore-accent transition-colors"
+                title="Профиль команды: результаты, календарь, состав"
+              >
+                {{ match.homeTeam }}
+              </button>
+              <span v-else class="text-white font-medium truncate">{{ match.homeTeam }}</span>
+            </div>
             <span
               :class="[
                 'text-2xl font-bold ml-4',
@@ -45,7 +62,23 @@
             </span>
           </div>
           <div class="flex items-center justify-between">
-            <span class="text-white font-medium">{{ match.awayTeam }}</span>
+            <div class="flex items-center gap-2 min-w-0">
+              <TeamLogo
+                :src="match.awayTeamLogo"
+                :name="match.awayTeam"
+                size="w-6 h-6"
+                text="text-xs"
+              />
+              <button
+                v-if="match.awayTeamId"
+                @click.stop="emit('open-team', match.awayTeamId)"
+                class="text-white font-medium text-left truncate hover:text-flashscore-accent transition-colors"
+                title="Профиль команды: результаты, календарь, состав"
+              >
+                {{ match.awayTeam }}
+              </button>
+              <span v-else class="text-white font-medium truncate">{{ match.awayTeam }}</span>
+            </div>
             <span
               :class="[
                 'text-2xl font-bold ml-4',
@@ -90,6 +123,16 @@
           />
         </button>
 
+        <!-- Match Center: детали матча доступны всегда, даже после финального свистка -->
+        <button
+          @click.stop="emitOpenDetails"
+          class="flex items-center space-x-2 px-4 py-2 rounded-lg bg-flashscore-dark hover:bg-flashscore-dark/70 text-gray-300 transition-colors"
+          title="Статистика, ход матча, очные встречи"
+        >
+          <BarChart3 class="w-4 h-4" />
+          <span class="text-sm font-medium">Детали</span>
+        </button>
+
         <!-- Stream Button -->
         <button
           @click.stop="emitOpenStream"
@@ -116,9 +159,10 @@
 
 <script setup>
 import { computed } from "vue";
-import { Star, Tv } from "lucide-vue-next";
+import { Star, Tv, BarChart3 } from "lucide-vue-next";
 import { useMatchesStore } from "../stores/matchesStore";
 import { useNow } from "../utils/useNow";
+import TeamLogo from "./TeamLogo.vue";
 import {
   getWatchPhase,
   isWatchable,
@@ -133,7 +177,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(["open-stream"]);
+const emit = defineEmits(["open-stream", "open-details", "open-team"]);
 
 const matchesStore = useMatchesStore();
 const now = useNow();
@@ -179,8 +223,13 @@ const toggleFavorite = () => {
   matchesStore.toggleFavorite(props.match.id);
 };
 
-// Клик по карточке или кнопке открывает плеер. Для завершённых матчей
-// просмотр закрыт — окно эфира больше не активно.
+// Клик по карточке или кнопке «Детали» открывает Match Center: статистика и
+// ход матча доступны и после финального свистка.
+const emitOpenDetails = () => {
+  emit("open-details");
+};
+
+// Плеер открывается только в окне эфира: для завершённых матчей он закрыт.
 const emitOpenStream = () => {
   if (watchPhase.value === "finished") return;
   emit("open-stream");

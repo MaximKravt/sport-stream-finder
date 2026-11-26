@@ -1,7 +1,11 @@
 <template>
-  <aside class="w-64 bg-flashscore-darker h-screen fixed left-0 top-16 overflow-y-auto">
-    <nav class="p-4">
-      <div class="space-y-2">
+  <!-- Панель начинается под шапкой (top-16 = высота header) и заканчивается у
+       нижнего края окна: раньше h-screen сдвигала последние пункты меню за
+       пределы экрана. Панель — flex-колонка, поэтому список лиг (flex-1) сам
+       занимает оставшееся место и прокручивается внутри себя. -->
+  <aside class="w-64 bg-flashscore-darker fixed left-0 top-16 bottom-0 flex flex-col overflow-y-auto">
+    <nav class="p-4 flex flex-col flex-1 min-h-0">
+      <div class="space-y-2 shrink-0">
         <button
           v-for="sport in sports"
           :key="sport.id"
@@ -29,7 +33,7 @@
         </button>
       </div>
 
-      <div class="mt-8 pt-8 border-t border-gray-700">
+      <div class="mt-8 pt-8 border-t border-gray-700 shrink-0">
         <h3 class="text-gray-400 text-xs uppercase font-semibold mb-3 px-4">
           Избранное
         </h3>
@@ -58,12 +62,14 @@
         </button>
       </div>
 
-      <!-- Турнирные таблицы: выпадающий список лиг -->
-      <div class="mt-8 pt-8 border-t border-gray-700">
+      <!-- Турнирные таблицы: выпадающий список лиг. Секция забирает остаток
+           высоты панели, а прокручивается только список — заголовок и меню
+           спорта остаются на месте. -->
+      <div class="mt-8 pt-8 border-t border-gray-700 flex flex-col flex-1 min-h-0">
         <button
           @click="standingsOpen = !standingsOpen"
           :class="[
-            'w-full flex items-center space-x-3 px-4 py-3 rounded-lg transition-all duration-200',
+            'w-full flex items-center space-x-3 px-4 py-3 rounded-lg transition-all duration-200 shrink-0',
             standingsView
               ? 'bg-flashscore-dark text-white'
               : 'text-gray-300 hover:bg-flashscore-dark hover:text-white',
@@ -79,21 +85,33 @@
           />
         </button>
 
-        <div v-show="standingsOpen" class="mt-1 space-y-1">
+        <!-- Список лиг длинный (14 турниров), поэтому он занимает остаток высоты
+             панели и прокручивается: видны все турниры до последнего. -->
+        <div
+          v-show="standingsOpen"
+          class="mt-1 space-y-1 flex-1 min-h-[7rem] overflow-y-auto overscroll-contain thin-scrollbar pr-1"
+        >
           <button
             v-for="league in leagues"
             :key="league.id"
             @click="$emit('select-standings', league)"
+            :title="league.fullName"
             :class="[
-              'w-full flex items-center space-x-3 pl-10 pr-4 py-2 rounded-lg text-sm transition-all duration-200',
+              'w-full flex items-center space-x-3 pl-6 pr-3 py-2 rounded-lg text-sm transition-all duration-200',
               standingsView && selectedLeague === league.id
                 ? 'bg-flashscore-accent text-white shadow-lg'
                 : 'text-gray-400 hover:bg-flashscore-dark hover:text-white',
             ]"
           >
-            <component
-              :is="league.sport === 'football' ? Goal : Trophy"
-              class="w-4 h-4"
+            <!-- Логотип турнира: подложка (chip) нужна, потому что эмблемы
+                 нарисованы для светлого фона и на тёмной панели сливаются;
+                 без картинки клиент рисует кружок с инициалами. -->
+            <TeamLogo
+              :src="standingsStore.logoFor(league)"
+              :name="league.name"
+              size="w-6 h-6"
+              text="text-[10px]"
+              chip
             />
             <span>{{ league.name }}</span>
           </button>
@@ -107,7 +125,8 @@
 import { computed, ref } from "vue";
 import { ChevronDown, Goal, ListOrdered, Star, Trophy } from "lucide-vue-next";
 import { useMatchesStore } from "../stores/matchesStore";
-import { STANDINGS_LEAGUES } from "../stores/standingsStore";
+import { STANDINGS_LEAGUES, useStandingsStore } from "../stores/standingsStore";
+import TeamLogo from "./TeamLogo.vue";
 
 const props = defineProps({
   selectedSport: {
@@ -127,6 +146,7 @@ const props = defineProps({
 defineEmits(["select-sport", "select-standings"]);
 
 const matchesStore = useMatchesStore();
+const standingsStore = useStandingsStore();
 const leagues = STANDINGS_LEAGUES;
 
 // Список лиг свёрнут, пока пользователь его не раскрыл

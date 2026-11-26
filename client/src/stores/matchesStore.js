@@ -23,17 +23,27 @@ export const useMatchesStore = defineStore("matches", () => {
     return matches.value.filter((m) => m.status === "UPCOMING");
   });
 
-  const fetchMatches = async () => {
-    loading.value = true;
-    error.value = null;
+  // silent — фоновый опрос (раз в 30 сек): индикаторы не показываем, а список
+  // подменяем только если сервер вернул другие данные. Так обновление проходит
+  // незаметно — без спиннеров, мигания и лишней перерисовки карточек.
+  const fetchMatches = async ({ silent = false } = {}) => {
+    // Индикатор уместен только когда показывать больше нечего (первая загрузка).
+    const showIndicator = !silent && matches.value.length === 0;
+
+    if (showIndicator) loading.value = true;
+    if (!silent) error.value = null;
+
     try {
       const response = await axios.get(`${API_URL}/matches`);
-      matches.value = response.data;
+      const next = response.data;
+      if (JSON.stringify(next) !== JSON.stringify(matches.value)) {
+        matches.value = next;
+      }
     } catch (err) {
       error.value = err.message;
       console.error("Failed to fetch matches:", err);
     } finally {
-      loading.value = false;
+      if (showIndicator) loading.value = false;
     }
   };
 

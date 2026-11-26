@@ -33,6 +33,30 @@ body {
   background: #4a4f57;
 }
 
+/* Тонкая полоса прокрутки для вложенных списков (меню лиг в сайдбаре): общая
+   полоса шириной 8px внутри узкой панели выглядит грубо и съедает место. */
+.thin-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3f47 transparent;
+}
+
+.thin-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.thin-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scrollbar::-webkit-scrollbar-thumb {
+  background: #3a3f47;
+  border-radius: 3px;
+}
+
+.thin-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #4a4f57;
+}
+
 /* Animations */
 @keyframes pulse-live {
   0%, 100% {

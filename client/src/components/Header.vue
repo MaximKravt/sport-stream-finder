@@ -1,7 +1,7 @@
 <template>
   <header class="bg-flashscore-darker shadow-lg sticky top-0 z-50">
-    <div class="container mx-auto px-4 py-3">
-      <div class="flex items-center justify-between">
+    <div class="container mx-auto px-4 min-h-16 flex items-center">
+      <div class="flex items-center justify-between w-full">
         <div class="flex items-center space-x-4">
           <div class="flex items-center space-x-2">
             <Trophy class="w-8 h-8 text-flashscore-accent" />
@@ -32,14 +32,14 @@
           <!-- Push Toggle -->
           <PushToggle />
 
-          <!-- Refresh Button -->
+          <!-- Refresh Button: обновление тихое — иконка не крутится,
+               кнопка не блокируется, фоновый опрос раз в 30 сек незаметен. -->
           <button
-            @click="handleRefresh"
-            :disabled="loading"
+            @click="handleRefresh()"
             class="p-2 hover:bg-flashscore-dark rounded-lg transition-colors"
             title="Обновить матчи"
           >
-            <RefreshCw :class="['w-5 h-5', loading && 'animate-spin']" />
+            <RefreshCw class="w-5 h-5" />
           </button>
         </div>
       </div>
@@ -58,16 +58,18 @@ defineEmits(["open-standings"]);
 const matchesStore = useMatchesStore();
 
 const liveCount = computed(() => matchesStore.liveMatches.length);
-const loading = computed(() => matchesStore.loading);
 
-const handleRefresh = async () => {
-  await matchesStore.fetchMatches();
+// silent — фоновый опрос: индикаторы загрузки не показываем, данные просто
+// подменяются в сторе, когда на сервере что-то изменилось.
+const handleRefresh = async ({ silent = false } = {}) => {
+  await matchesStore.fetchMatches({ silent });
   await matchesStore.fetchStreams();
 };
 
 onMounted(() => {
   handleRefresh();
-  // Auto-refresh every 30 seconds
-  setInterval(handleRefresh, 30000);
+  // Автообновление каждые 30 секунд проходит незаметно для пользователя:
+  // без спиннеров, блокировки кнопок и мигания списка.
+  setInterval(() => handleRefresh({ silent: true }), 30000);
 });
 </script>

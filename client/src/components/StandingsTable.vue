@@ -41,13 +41,25 @@
     <template v-else>
       <!-- Заголовок -->
       <div class="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h2 class="text-xl font-semibold text-white">{{ standingsStore.leagueName }}</h2>
-          <p class="text-sm text-gray-400">
-            <span v-if="standingsStore.season">Сезон {{ standingsStore.season }} · </span>
-            <span v-if="standingsStore.country">{{ standingsStore.country }} · </span>
-            обновлено {{ updatedAtText }}<span v-if="standingsStore.data.cached"> · кэш 20 мин</span>
-          </p>
+        <div class="flex items-center gap-3 min-w-0">
+          <!-- Логотип турнира: приходит вместе с таблицей, запасной вариант —
+               картинка из списка лиг; без картинки рисуется кружок с инициалами.
+               chip — светлая подложка: эмблемы нарисованы для светлого фона. -->
+          <TeamLogo
+            :src="standingsStore.logo"
+            :name="standingsStore.leagueName"
+            size="w-10 h-10"
+            text="text-sm"
+            chip
+          />
+          <div class="min-w-0">
+            <h2 class="text-xl font-semibold text-white">{{ standingsStore.leagueName }}</h2>
+            <p class="text-sm text-gray-400">
+              <span v-if="standingsStore.season">Сезон {{ standingsStore.season }} · </span>
+              <span v-if="standingsStore.country">{{ standingsStore.country }} · </span>
+              обновлено {{ updatedAtText }}<span v-if="standingsStore.data.cached"> · кэш 20 мин</span>
+            </p>
+          </div>
         </div>
         <button
           @click="standingsStore.fetchStandings()"
@@ -103,14 +115,19 @@
                 {{ row.position }}
               </td>
               <td class="px-3 py-2">
-                <div class="flex items-center space-x-2">
-                  <img
-                    v-if="row.logo"
-                    :src="row.logo"
-                    :alt="row.team"
-                    class="w-5 h-5 object-contain shrink-0"
-                    @error="hideImage"
-                  />
+                <!-- Клик по клубу открывает его профиль (результаты, календарь,
+                     состав); id команды приходит из таблицы (teamKey). -->
+                <button
+                  v-if="row.teamKey"
+                  @click="$emit('open-team', row.teamKey)"
+                  class="flex items-center space-x-2 text-left hover:text-flashscore-accent transition-colors"
+                  title="Профиль команды: результаты, календарь, состав"
+                >
+                  <TeamLogo :src="row.logo" :name="row.team" />
+                  <span class="text-white">{{ row.team }}</span>
+                </button>
+                <div v-else class="flex items-center space-x-2">
+                  <TeamLogo :src="row.logo" :name="row.team" />
                   <span class="text-white">{{ row.team }}</span>
                 </div>
               </td>
@@ -149,10 +166,14 @@ import {
   STANDINGS_LEAGUES,
   useStandingsStore,
 } from "../stores/standingsStore";
+import TeamLogo from "./TeamLogo.vue";
 
 const standingsStore = useStandingsStore();
 const leagues = STANDINGS_LEAGUES;
 const activeGroupId = ref(null);
+
+// Клик по клубу в таблице открывает профиль команды (App.vue показывает окно).
+defineEmits(["open-team"]);
 
 const groups = computed(() => standingsStore.groups);
 const activeGroup = computed(
@@ -213,11 +234,6 @@ const updatedAtText = computed(() => {
     minute: "2-digit",
   });
 });
-
-// У некоторых клубов логотип отдаёт 404 — прячем битую картинку.
-const hideImage = (event) => {
-  event.target.style.display = "none";
-};
 
 onMounted(() => {
   if (!standingsStore.data) standingsStore.fetchStandings();
