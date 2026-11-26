@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { liveballSource } from "./streamSources/liveballSource.js";
 import { matchtvSource } from "./streamSources/matchtvSource.js";
 import { sportcastSource } from "./streamSources/sportcastSource.js";
+import { sporttvSource } from "./streamSources/sporttvSource.js";
 import { liveballEmbedUrl } from "./embedProxy.js";
 import { hlsProxyEnabled, hlsProxyPath, isHlsStreamUrl } from "./hlsProxy.js";
 
@@ -22,14 +23,17 @@ const PROVIDERS = {
   liveball: liveballSource,
   matchtv: matchtvSource,
   sportcast: sportcastSource,
+  sporttv: sporttvSource,
 };
 
 // Порядок задаёт порядок в списке «Доступные трансляции», а плеер запускает
-// первый поток автоматически. Соцсети из списка убраны совсем: эфиры YouTube и
-// VK — это чужие рестримы, которые открываются «по ссылке в чате» и живут до
-// первой жалобы, тогда как Sportcast, LiveBall и телеканалы «Матч ТВ» отдают
-// поток сами.
-const DEFAULT_PROVIDERS = "sportcast,liveball,matchtv";
+// первый поток автоматически. Sport-TV стоит первым: у него каналы холдинга
+// «Матч ТВ» и КХЛ ТВ идут с CDN, а открытые зеркала из CATALOGUE отдают
+// 1,5–2 Мбит/с и живой эфир на них захлёбывается. Соцсети из списка убраны
+// совсем: эфиры YouTube и VK — это чужие рестримы, которые открываются «по
+// ссылке в чате» и живут до первой жалобы, тогда как Sportcast, LiveBall,
+// Sport-TV и телеканалы «Матч ТВ» отдают поток сами.
+const DEFAULT_PROVIDERS = "sporttv,sportcast,liveball,matchtv";
 const DEFAULT_MIN_SCORE = 0.7;
 const DEFAULT_WINDOW_MINUTES = 45;
 

@@ -1,9 +1,9 @@
 // Ручная проверка подбора трансляций телеканалов:
 //   node smoke-streams.mjs [YYYY-MM-DD]
 // Без даты берётся текущий день по Москве. Проверяются программа matchtv.ru
-// (сетка всех каналов холдинга), сопоставление матча с передачей и
-// переписывание ссылок HLS-прокси. Сервер для проверки не нужен: rewritePlaylist
-// и разбор программы — чистые функции.
+// (сетка всех каналов холдинга), сопоставление матча с передачей, телегид
+// sport-tv.by и переписывание ссылок HLS-прокси. Сервер для проверки не нужен:
+// rewritePlaylist, разбор программы и расписания — чистые функции.
 import "dotenv/config";
 import {
   fetchGuide,
@@ -17,6 +17,11 @@ import {
   isHlsStreamUrl,
   rewritePlaylist,
 } from "./src/services/hlsProxy.js";
+import {
+  broadcastStart,
+  parseSchedule,
+  sporttvSource,
+} from "./src/services/streamSources/sporttvSource.js";
 
 const failures = [];
 const check = (ok, message) => {
@@ -141,6 +146,85 @@ try {
   privateBlocked = error instanceof HlsProxyError && error.status === 403;
 }
 check(privateBlocked, "локальные адреса прокси не отдаёт");
+
+console.log("\n=== Sport-TV (sport-tv.by) ===");
+
+const SPORTTV_HOST = "https://sport-tv.by";
+const SMOKE_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+// Разметка телегида: время, команды и адрес страницы передачи.
+const scheduleFixture = `
+<div class="item">
+  <a href="/hokkey/khokkey-kkhl-2026-2027-amur-ak-bars/">11:50</a>
+  <img src="/upload/resize_cache/iblock/72e/20_16_1/72ee5d88ceed29ae834d0b4af17853db.png" alt="">
+  <a href="/hokkey/khokkey-kkhl-2026-2027-amur-ak-bars/">Амур - Ак Барс</a>
+</div>
+<div class="item">
+  <a href="/futbol/futbol-liga-evropy-sanderlend-yagelloniya/">23:00</a>
+  <img src="/upload/x.png" alt="">
+  <a href="/futbol/futbol-liga-evropy-sanderlend-yagelloniya/">Сандерленд &ndash; Ягеллония</a>
+</div>
+`;
+
+const fixture = parseSchedule(scheduleFixture);
+check(fixture.length === 2, "расписание Sport-TV разбирается построчно");
+check(
+  fixture[0]?.time === "11:50" && fixture[0]?.title === "Амур - Ак Барс",
+  "у передачи есть время и команды",
+);
+check(fixture[1]?.title === "Сандерленд – Ягеллония", "HTML-сущности в заголовке раскрываются");
+check(
+  broadcastStart("11:50", new Date("2026-11-26T09:00:00.000Z")).toISOString() ===
+    "2026-11-26T08:50:00.000Z",
+  "время эфира переводится из Минска (UTC+3) в UTC",
+);
+
+// Живой эфир: у идущей передачи на странице лежит подписанная ссылка на HLS,
+// у прошедшей и будущей её нет — источник в таком случае молчит.
+const scheduleHtml = await fetch(`${SPORTTV_HOST}/hokkey/`, {
+  headers: { "User-Agent": SMOKE_UA, Accept: "text/html" },
+}).then((response) => response.text());
+
+const liveSchedule = parseSchedule(scheduleHtml);
+check(liveSchedule.length >= 10, `расписание дня приходит с сайта (${liveSchedule.length} передач)`);
+
+let liveItem = null;
+
+for (const item of liveSchedule.slice(0, 12)) {
+  // Передачи без пары команд (обзоры, санный спорт) матчу не соответствуют.
+  if (!/\s+[-–—]\s+/.test(item.title)) continue;
+
+  const page = await fetch(`${SPORTTV_HOST}${item.href}`, {
+    headers: { "User-Agent": SMOKE_UA, Accept: "text/html" },
+  }).then((response) => response.text());
+
+  if (/file:\s*["']https?:\/\/[^"']+\.m3u8/i.test(page)) {
+    liveItem = item;
+    break;
+  }
+}
+
+if (liveItem) {
+  const teams = liveItem.title.split(/\s+[-–—]\s+/);
+  const found = await sporttvSource.resolve(
+    {
+      id: "smoke-sporttv",
+      sport: "khl",
+      homeTeam: teams[0],
+      awayTeam: teams.slice(1).join(" - "),
+      startTime: broadcastStart(liveItem.time).toISOString(),
+    },
+    {},
+  );
+
+  console.log(`   ${liveItem.time} ${liveItem.title} → ${found[0]?.url.slice(0, 64) ?? "—"}…`);
+  check(found.length === 1, "у идущей передачи источник находит поток");
+  check(Boolean(found[0]?.url.includes(".m3u8")), "поток отдаётся как HLS");
+  check(found[0]?.confirmed === true, "поток помечен подтверждённым (страница этого матча)");
+} else {
+  console.log("   идущих эфиров сейчас нет — проверка потока пропущена");
+}
 
 console.log(
   `\n${failures.length ? `ПРОВАЛЕНО проверок: ${failures.length}` : "Все проверки пройдены"}`,
