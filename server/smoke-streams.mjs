@@ -113,7 +113,7 @@ check(
 );
 
 console.log("\n=== HLS-прокси ===");
-const masterUrl = "http://176.118.197.101/KHL/index.m3u8";
+const masterUrl = "http://example.com/KHL/index.m3u8";
 const master = `#EXTM3U
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="und t1",URI="tracks-t1/mono.ts.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=6230000,RESOLUTION=1024x576
@@ -131,7 +131,7 @@ check(
 );
 check(
   rewritten.includes(
-    `/api/hls?url=${encodeURIComponent("http://176.118.197.101/KHL/tracks-t1/mono.ts.m3u8")}`,
+    `/api/hls?url=${encodeURIComponent(new URL("tracks-t1/mono.ts.m3u8", masterUrl).href)}`,
   ),
   "URI в #EXT-X-MEDIA разрешён относительно манифеста",
 );
