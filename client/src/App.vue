@@ -1,6 +1,11 @@
 <template>
   <div class="min-h-screen bg-flashscore-dark">
-    <Header @open-standings="handleOpenStandings" />
+    <!-- open-team и open-details приходят из глобального поиска в шапке -->
+    <Header
+      @open-standings="handleOpenStandings"
+      @open-team="handleOpenTeam"
+      @open-details="handleOpenDetails"
+    />
     <div class="flex">
       <Sidebar
         :selected-sport="selectedSport"
@@ -117,9 +122,16 @@ const handleStandingsSelect = (league) => {
   standingsStore.fetchStandings(league);
 };
 
-// Кнопка в шапке: не повторяем запрос, если таблица уже загружена
-const handleOpenStandings = () => {
+// Кнопка в шапке: не повторяем запрос, если таблица уже загружена.
+// Из глобального поиска приходит конкретная лига — её и открываем.
+const handleOpenStandings = (league) => {
   activeView.value = "standings";
+
+  if (league) {
+    standingsStore.fetchStandings(league);
+    return;
+  }
+
   if (!standingsStore.data) standingsStore.fetchStandings();
 };
 
@@ -147,12 +159,15 @@ const handleOpenStreamFromDetails = (match) => {
 };
 
 // Клик по матчу открывает Match Center (доступен и для завершённых матчей).
+// Матч может прийти из глобального поиска при открытом профиле команды —
+// тогда профиль закрываем, иначе он остался бы поверх открытой страницы.
 const handleOpenDetails = (match) => {
   if (!match) return;
 
   selectedDetailId.value = match.id;
   selectedDetailFallback.value = match;
   activeView.value = "details";
+  handleCloseTeam();
 };
 
 const handleCloseDetails = () => {
