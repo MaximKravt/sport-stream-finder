@@ -22,6 +22,13 @@ import {
   parseSchedule,
   sporttvSource,
 } from "./src/services/streamSources/sporttvSource.js";
+import {
+  findBroadcasts as findSetantaBroadcasts,
+  parseProgramme,
+  setantaSource,
+  splitTitle,
+} from "./src/services/streamSources/setantaSource.js";
+import { pairingScore } from "./src/services/streamSources/nameMatching.js";
 
 const failures = [];
 const check = (ok, message) => {
@@ -225,6 +232,135 @@ if (liveItem) {
 } else {
   console.log("   идущих эфиров сейчас нет — проверка потока пропущена");
 }
+
+console.log("\n=== Setanta (hqtv.su) ===");
+
+// Разметка канала: передача — `data-start-timestamp` (метка Unix) и название в
+// `<span itemprop="name">`, прямая трансляция помечена символом «⋗».
+const setantaFixture = `
+<div class="day-program" data-day="2026-11-29">
+  <div class="program-item past" data-start-timestamp="1795957200" data-stop-timestamp="1795964400">
+    <h3><time itemprop="startDate" datetime="2026-11-29T16:00:00+03:00">16:00</time> &#150;
+      <span itemprop="name">Футбол. Англия. Премьер-лига. Эвертон &ndash; Ливерпуль</span></h3>
+  </div>
+  <div class="program-item future" data-start-timestamp="1795971600" data-stop-timestamp="1795978800">
+    <h3><time itemprop="startDate" datetime="2026-11-29T20:00:00+03:00">20:00</time> &#150;
+      <span itemprop="name">Футбол. Испания. <span class="live">⋗</span> Барселона – Вильярреал</span></h3>
+  </div>
+</div>
+`;
+
+const parsedProgramme = parseProgramme(setantaFixture);
+check(parsedProgramme.length === 2, "сетка канала разбирается построчно");
+check(
+  parsedProgramme[0]?.startAt === "2026-11-29T13:00:00.000Z",
+  "начало передачи переводится из метки Unix в ISO",
+);
+check(
+  parsedProgramme[0]?.title === "Футбол. Англия. Премьер-лига. Эвертон – Ливерпуль",
+  "HTML-сущности в названии раскрываются",
+);
+check(
+  parsedProgramme[0]?.live === false && parsedProgramme[1]?.live === true,
+  "метка «⋗» отличает прямой эфир от повтора",
+);
+check(
+  parsedProgramme[1]?.title === "Футбол. Испания. Барселона – Вильярреал",
+  "метка эфира не мешает названию передачи",
+);
+check(
+  splitTitle(parsedProgramme[0].title)?.away === "Ливерпуль",
+  "из названия выделяется пара команд",
+);
+check(
+  splitTitle("Теннис. ATP. Итоговый турнир в Турине, Италия. Финал") === null,
+  "передача без пары команд пары не даёт",
+);
+
+// Транслитерация латиницы в кириллицу: клуб из ленты должен находиться по
+// названию из русской сетки.
+const eplPair = pairingScore("Everton FC", "Liverpool FC", "Эвертон", "Ливерпуль");
+check(
+  eplPair.score >= 0.9 && eplPair.worst >= 0.85,
+  `«Everton – Liverpool» сверяется с «Эвертон – Ливерпуль» (${eplPair.score.toFixed(2)})`,
+);
+
+const SETANTA_SLUG = "setantasportshd";
+const setantaHtml = await fetch(`http://hqtv.su/${SETANTA_SLUG}`, {
+  headers: { "User-Agent": SMOKE_UA, Accept: "text/html", Referer: "http://hqtv.su/" },
+}).then((response) => response.text());
+
+const liveProgramme = parseProgramme(setantaHtml);
+check(liveProgramme.length >= 40, `сетка канала приходит с сайта (${liveProgramme.length} передач)`);
+
+const footballItems = liveProgramme.filter(
+  (item) => item.title.includes("Футбол") && splitTitle(item.title),
+);
+const livePairs = footballItems.filter((item) => item.live);
+const repeatPairs = footballItems.filter((item) => !item.live);
+
+const toMatch = (item) => {
+  const teams = splitTitle(item.title);
+  return {
+    id: "smoke-setanta",
+    sport: "football",
+    homeTeam: teams.home,
+    awayTeam: teams.away,
+    startTime: item.startAt,
+  };
+};
+
+if (livePairs.length) {
+  const item = livePairs[0];
+  const match = toMatch(item);
+  const found = await findSetantaBroadcasts(match, {});
+  console.log(`   ${item.startAt} ${item.title}`);
+  console.log(`   найдено: ${found.map((entry) => `${entry.slug}(${entry.score})`).join(", ") || "—"}`);
+
+  check(
+    found.some((entry) => entry.slug === SETANTA_SLUG),
+    "живой эфир канала находит свой матч",
+  );
+
+  const streams = await setantaSource.resolve(match, {});
+
+  if (streams.length) {
+    console.log(`   поток: ${streams[0].url.slice(0, 56)}…`);
+    check(
+      streams.every((stream) => stream.url.includes(".m3u8")),
+      "поток отдаётся как HLS",
+    );
+    check(
+      streams.every((stream) => stream.confirmed === true),
+      "поток помечен подтверждённым (сверен с сеткой)",
+    );
+    check(
+      streams.every((stream) => stream.source === "setanta" && stream.channel),
+      "в потоке есть источник и имя канала",
+    );
+  } else {
+    console.log("   зеркало канала сейчас не отвечает — проверка потока пропущена");
+  }
+} else {
+  console.log("   живых передач в сетке нет — проверка сопоставления пропущена");
+}
+
+if (repeatPairs.length) {
+  const item = repeatPairs[0];
+  const found = await findSetantaBroadcasts(toMatch(item), {});
+  check(
+    found.every((entry) => entry.title !== item.title),
+    `повтор не считается эфиром матча («${item.title.slice(0, 40)}…»)`,
+  );
+}
+
+check(
+  (await setantaSource.resolve(
+    { id: "smoke-khl", sport: "khl", homeTeam: "Амур", awayTeam: "Ак Барс", startTime: new Date().toISOString() },
+    {},
+  )).length === 0,
+  "для хоккея источник молчит (в сетке Setanta его нет)",
+);
 
 console.log(
   `\n${failures.length ? `ПРОВАЛЕНО проверок: ${failures.length}` : "Все проверки пройдены"}`,

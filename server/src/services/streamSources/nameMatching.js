@@ -8,9 +8,11 @@
 // scores token by token, so a wrong match is not picked up just because both
 // games happen to start at the same minute.
 
-// Club noise that carries no identity ("FC", "ХК", the sport itself).
+// Club noise that carries no identity ("FC", "ХК", the sport itself). "as" —
+// это клубная приставка латинских названий (AS Roma, AS Monaco), в русской
+// сетке её не пишут вовсе.
 const STOP_WORDS = new Set([
-  "fc", "fk", "фк", "хк", "ск", "club", "клуб", "team", "команда",
+  "fc", "fk", "фк", "хк", "ск", "club", "клуб", "team", "команда", "as",
   "hockey", "хоккей", "football", "футбол", "the", "and", "энд",
 ]);
 
@@ -18,16 +20,33 @@ const STOP_WORDS = new Set([
 // "кх" ("Manchester" → "манкхестер" instead of "манчестер").
 const DIGRAPHS = [
   ["shch", "щ"], ["sch", "щ"], ["zh", "ж"], ["kh", "х"], ["ch", "ч"],
-  ["sh", "ш"], ["ts", "ц"], ["ya", "я"], ["yu", "ю"], ["yo", "ё"],
-  ["ye", "е"], ["ja", "я"], ["ju", "ю"], ["je", "е"], ["ph", "ф"],
-  ["th", "т"], ["ck", "к"], ["qu", "ку"], ["ci", "си"], ["ew", "ью"],
+  ["sh", "ш"], ["ts", "ц"], ["ja", "я"], ["ju", "ю"], ["je", "е"],
+  ["ph", "ф"], ["th", "т"], ["ck", "к"], ["qu", "ку"], ["ci", "си"], ["ew", "ью"],
+];
+
+// «Y» в начале слова — это йот: Yuran → Юран, Young → Янг. Мидвордный «y» —
+// отдельная гласная, иначе «Lyonnais» превращался в «лённаис», а «Feyenoord» в
+// «фееноорд», и клубы не находились по «Лион» и «Фейенорд».
+const YOT_DIGRAPHS = [
+  ["ya", "я"], ["yu", "ю"], ["yo", "ё"], ["ye", "е"],
+];
+
+// Три буквы вперёд нужны там, где английское написание читается не по буквам:
+// «igh» — это [aɪ] (Brighton → Брайтон, Wright → Райт, Knight → Найт), а
+// «ool» на конце названия — это «ул» (Liverpool → Ливерпул, Hartlepool →
+// Хартлпул); без него выходит «ливерпоол» и клуб не находится по «Ливерпуль».
+const TRIGRAPHS = [
+  ["igh", "ай"],
+  ["ool", "ул"],
 ];
 
 const LETTERS = {
   a: "а", b: "б", c: "к", d: "д", e: "е", f: "ф", g: "г", h: "х",
   i: "и", j: "дж", k: "к", l: "л", m: "м", n: "н", o: "о", p: "п",
   q: "к", r: "р", s: "с", t: "т", u: "у", v: "в", w: "в", x: "кс",
-  z: "з",
+  // Мидвордный «y» тоже транслитерируется: без этого «Feyenoord» превращался
+  // в «феyноорд» (латиница внутри кириллицы) и не сравнивался с «Фейенорд».
+  y: "и", z: "з",
 };
 
 export const normalize = (value) =>
@@ -46,18 +65,29 @@ export const tokens = (value) =>
     .filter((token) => token && !STOP_WORDS.has(token) && !/^\d+$/.test(token));
 
 // "City" → "сити", "Fulham" → "фулхам", "Newcastle" → "ньюкасле": the trailing
-// -y turns into -и because Russian spells club names that way (-сити, -дерби).
+// -y turns into -и because Russian spells club names that way (-сити, -дерби),
+// and mid-word -y does the same ("Feyenoord" → "Фейенорд").
 const translitWord = (word) => {
   let out = "";
   for (let i = 0; i < word.length; ) {
-    const tri = word.slice(i, i + 4);
-    if (tri === "shch") {
+    const quad = word.slice(i, i + 4);
+    if (quad === "shch") {
       out += "щ";
       i += 4;
       continue;
     }
 
-    const digraph = DIGRAPHS.find(([latin]) => latin === word.slice(i, i + 2));
+    const trigraph = TRIGRAPHS.find(([latin]) => latin === word.slice(i, i + 3));
+    if (trigraph) {
+      out += trigraph[1];
+      i += 3;
+      continue;
+    }
+
+    const pair = word.slice(i, i + 2);
+    const digraph = i === 0
+      ? YOT_DIGRAPHS.find(([latin]) => latin === pair) ?? DIGRAPHS.find(([latin]) => latin === pair)
+      : DIGRAPHS.find(([latin]) => latin === pair);
     if (digraph) {
       out += digraph[1];
       i += 2;
@@ -65,7 +95,7 @@ const translitWord = (word) => {
     }
 
     const char = word[i];
-    out += char === "y" && i === word.length - 1 ? "и" : LETTERS[char] ?? char;
+    out += LETTERS[char] ?? char;
     i += 1;
   }
 

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { liveballSource } from "./streamSources/liveballSource.js";
 import { matchtvSource } from "./streamSources/matchtvSource.js";
+import { setantaSource } from "./streamSources/setantaSource.js";
 import { sportcastSource } from "./streamSources/sportcastSource.js";
 import { sporttvSource } from "./streamSources/sporttvSource.js";
 import { liveballEmbedUrl } from "./embedProxy.js";
@@ -22,6 +23,7 @@ import { hlsProxyEnabled, hlsProxyPath, isHlsStreamUrl } from "./hlsProxy.js";
 const PROVIDERS = {
   liveball: liveballSource,
   matchtv: matchtvSource,
+  setanta: setantaSource,
   sportcast: sportcastSource,
   sporttv: sporttvSource,
 };
@@ -29,11 +31,13 @@ const PROVIDERS = {
 // Порядок задаёт порядок в списке «Доступные трансляции», а плеер запускает
 // первый поток автоматически. Sport-TV стоит первым: у него каналы холдинга
 // «Матч ТВ» и КХЛ ТВ идут с CDN, а открытые зеркала из CATALOGUE отдают
-// 1,5–2 Мбит/с и живой эфир на них захлёбывается. Соцсети из списка убраны
-// совсем: эфиры YouTube и VK — это чужие рестримы, которые открываются «по
-// ссылке в чате» и живут до первой жалобы, тогда как Sportcast, LiveBall,
-// Sport-TV и телеканалы «Матч ТВ» отдают поток сами.
-const DEFAULT_PROVIDERS = "sporttv,sportcast,liveball,matchtv";
+// 1,5–2 Мбит/с и живой эфир на них захлёбывается. За ним идёт Setanta: это
+// тоже прямой эфир канала, но 1080p (~3,8 Мбит/с), сверенный с программой
+// передач hqtv.su. Соцсети из списка убраны совсем: эфиры YouTube и VK — это
+// чужие рестримы, которые открываются «по ссылке в чате» и живут до первой
+// жалобы, тогда как Sportcast, LiveBall, Sport-TV, телеканалы «Матч ТВ» и
+// Setanta отдают поток сами.
+const DEFAULT_PROVIDERS = "sporttv,setanta,sportcast,liveball,matchtv";
 const DEFAULT_MIN_SCORE = 0.7;
 const DEFAULT_WINDOW_MINUTES = 45;
 
